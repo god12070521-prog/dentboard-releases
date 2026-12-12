@@ -46,6 +46,8 @@ jobs:
           enable-cache: false
       - name: 설치 파일 만들기
         shell: pwsh  # PowerShell 7: 외부 명령의 오류 출력을 예외로 바꾸지 않는다(5.1 은 바꾼다)
+        env:
+          PYTHONIOENCODING: utf-8  # 실행기의 화면은 cp1252 라서 프로그램이 찍는 한글 안내문에서 멈춘다(한국어 윈도우는 cp949 라 괜찮다)
         run: .\deploy\installer\build.ps1
       - name: 산출물로 남기기
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
