@@ -1,17 +1,21 @@
-# 설치 파일 두 개(덴트보드(서버용)·덴트보드(연결용))를 윈도우 실행기에서 만들어 이 저장소의 릴리스에 올린다.
+# (이 파일의 원본은 프로그램 저장소의 deploy/installer/installers.yml 이다. 공개 저장소 dentboard-releases 의 .github/workflows/ 에 복사해서 쓴다)
+# 설치 파일 두 개(덴트보드(서버용)·덴트보드(연결용))와 업데이트 묶음을 윈도우 실행기에서 만들어 이 저장소의 릴리스에 올린다.
 # 공개 저장소의 Actions 는 무료라서 여기에서 돌린다. 프로그램의 소스는 비공개 저장소에 있고, 빌드할 때만 읽어 온다.
 #
 # 돌리는 법  프로그램 저장소에서 릴리스를 만든 뒤:
-#              gh workflow run installers.yml --repo god12070521-prog/dentboard-releases -f tag=vX.Y.Z
+#              gh workflow run installers.yml --repo god12070521-prog/dentboard-releases -f tag=vX.Y.Z -f notes="- 바뀐 것"
+#            notes 는 병원 화면의 변경 내용으로 나온다. 이 저장소가 공개이므로 누구나 볼 수 있다: 병원 이름이나 내부 사정을 적지 않는다.
 #            (또는 Actions 화면의 [Run workflow]에 태그를 넣는다.) 저장소에 쓸 수 있는 사람만 돌릴 수 있다.
 # 올리는 곳  이 저장소의 릴리스. 태그는 프로그램의 버전(vX.Y.Z)과 같다.
 #            다운로드 페이지가 .../releases/latest/download/<파일 이름> 을 쓰므로 파일 이름에 버전을 넣지 않는다.
 # 소스      시크릿 SOURCE_DEPLOY_KEY: 프로그램 저장소 하나만 읽을 수 있는 배포 키(쓰기 권한 없음). 소스를 받는 단계에만 주고 실행기에 남기지 않는다.
 #            설치 파일의 app 은 파이썬 소스(.py) 대신 컴파일한 .pyc 만 담는다. 이 실행의 기록은 누구나 볼 수 있으므로 소스의 내용을 찍지 않는다
 #            (파일 이름은 찍힌다. 설치 파일을 풀면 보이는 것과 같다).
+# 업데이트  publish 작업이 Dentboard-Update.zip 의 안내 파일(Dentboard-Update.json)을 시크릿 UPDATE_SIGNING_KEY 로 서명한다. 병원의 서버는 이 서명이 맞는 것만 받는다(app/update.py).
+#            비밀키는 이 단계에만 준다(남의 도구를 내려받아 실행하는 빌드 작업에는 주지 않는다).
 # 올리기    publish 작업만 이 저장소에 쓸 수 있다(이 실행에 주어지는 토큰). 빌드 작업은 읽기만 한다.
 # 파일 이름  GitHub 이 한글을 바꿔 버리므로 영어로 쓴다: Dentboard-Server-Setup.exe, Dentboard-Viewer-Setup.exe
-# 액션은 커밋 SHA 로 고정한다(태그는 옮겨질 수 있다). 서명하지 않는다(서명 인증서가 없다).
+# 액션은 커밋 SHA 로 고정한다(태그는 옮겨질 수 있다). 설치 파일(.exe)은 서명하지 않는다(코드 서명 인증서가 없다).
 name: 설치 파일 만들기
 
 on:
@@ -19,6 +23,9 @@ on:
     inputs:
       tag:
         description: 설치 파일을 만들 프로그램의 태그 (예 v0.6.0)
+        required: true
+      notes:
+        description: 병원 화면에 보일 변경 내용
         required: true
 
 permissions:
@@ -49,11 +56,39 @@ jobs:
         env:
           PYTHONIOENCODING: utf-8  # 실행기의 화면은 cp1252 라서 프로그램이 찍는 한글 안내문에서 멈춘다(한국어 윈도우는 cp949 라 괜찮다)
         run: .\deploy\installer\build.ps1
+      - name: 설치해서 켜지는지 확인  # 여기서 멈추면 릴리스에 올라가지 않는다. 이 실행기에는 덴트웹도 병원 자료도 없다
+        shell: pwsh
+        run: |
+          foreach ($kind in 'Server', 'Viewer') {
+            $setup = Start-Process "dist\Dentboard-$kind-Setup.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru
+            if (-not $setup.WaitForExit(300000) -or $setup.ExitCode -ne 0) { throw "$kind 설치가 끝나지 않았습니다: $($setup.ExitCode)" }
+          }
+          $root = Join-Path $env:ProgramFiles 'Dentboard Server'
+          $ok = $false
+          foreach ($i in 1..45) {
+            try { if ((Invoke-RestMethod http://127.0.0.1:8787/api/health -TimeoutSec 2).app -eq 'dentweb') { $ok = $true; break } } catch { }
+            Start-Sleep 2
+          }
+          if (-not $ok) { Get-Content (Join-Path $root 'install.log') -Tail 40 -ErrorAction SilentlyContinue; throw '설치했지만 서버가 켜지지 않습니다.' }
+          $plain = Invoke-WebRequest http://127.0.0.1:8787/ -SkipHttpErrorCheck
+          if ($plain.StatusCode -ne 403) { throw "평소의 브라우저로도 열립니다: $($plain.StatusCode)" }
+          Push-Location $root  # 바탕화면 아이콘이 하는 일: 이 PC를 알리고 받은 주소로 들어가면 이용 코드 화면이 나온다
+          $url = & .venv\Scripts\python.exe -c "from app import launch; print(launch.state().get('url', ''))"
+          Pop-Location
+          $page = Invoke-WebRequest $url -SkipHttpErrorCheck -SessionVariable here
+          if ($page.BaseResponse.RequestMessage.RequestUri.AbsolutePath -ne '/activate') { throw "새 설치의 첫 화면이 이용 코드가 아닙니다: $($page.StatusCode)" }
+          foreach ($run in @((Join-Path $root '.venv\Scripts\pythonw.exe'), $root), @((Join-Path $env:LOCALAPPDATA 'Programs\Dentboard Viewer\.runtime\python\pythonw.exe'), (Join-Path $env:LOCALAPPDATA 'Programs\Dentboard Viewer'))) {
+            $app = Start-Process $run[0] '-m app.launch' -WorkingDirectory $run[1] -PassThru
+            Start-Sleep 15
+            if ($app.HasExited -and $app.ExitCode -ne 0) { throw "실행기가 멈췄습니다: $($run[1])" }
+            Write-Host "실행기: $(if ($app.HasExited) { '끝남' } else { '떠 있음' }), 전용 창의 프로세스: $(@(Get-Process msedgewebview2 -ErrorAction SilentlyContinue).Count)개"
+            if (-not $app.HasExited) { taskkill /PID $app.Id /T /F | Out-Null }
+          }
       - name: 산출물로 남기기
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: dentboard-installers
-          path: dist/*.exe
+          path: dist/*
           if-no-files-found: error
 
   publish:
@@ -67,6 +102,21 @@ jobs:
         with:
           name: dentboard-installers
           path: dist
+      - name: 업데이트 안내에 서명하기
+        env:
+          KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          [ -n "$KEY" ] || { echo "::error::시크릿 UPDATE_SIGNING_KEY 가 없습니다."; exit 1; }
+          zip=dist/Dentboard-Update.zip
+          jq -ncj --arg version "${TAG#v}" --arg sha256 "$(sha256sum "$zip" | cut -d' ' -f1)" --argjson size "$(stat -c %s "$zip")" \
+            --arg notes "$NOTES" --arg published "$(date -u +%F)" '$ARGS.named' > body.json
+          umask 077; printf %s "$KEY" | base64 -d > key.der
+          # 병원의 프로그램에 든 공개키(app/signed.py)와 짝이 맞는지 본다. 어긋난 채로 내면 모든 병원이 그 뒤의 업데이트를 받지 못한다
+          public=$(openssl pkey -inform DER -in key.der -pubout -outform DER | tail -c 32 | base64 -w0)
+          unzip -p "$zip" dentboard/app/signed.pyc | grep -qaF "$public" || { rm key.der; echo "::error::UPDATE_SIGNING_KEY 가 app/signed.py 의 공개키와 짝이 아닙니다."; exit 1; }
+          openssl pkeyutl -sign -rawin -keyform DER -inkey key.der -in body.json -out sig.bin; rm key.der
+          jq -nc --rawfile body body.json --arg sig "$(base64 -w0 sig.bin)" '$ARGS.named' > dist/Dentboard-Update.json
       - name: 릴리스에 올리기
         env:
           GH_TOKEN: ${{ github.token }}
@@ -74,8 +124,8 @@ jobs:
         run: |
           # 새 릴리스는 파일과 함께 한 번에 만든다(gh 는 파일을 다 올린 뒤에 공개한다): latest/download 주소가 비는 때가 없다
           if gh release view "$TAG" --repo "$REPO" > /dev/null 2>&1; then
-            gh release upload "$TAG" dist/*.exe --repo "$REPO" --clobber
+            gh release upload "$TAG" dist/* --repo "$REPO" --clobber
           else
-            gh release create "$TAG" dist/*.exe --repo "$REPO" --title "덴트보드 ${TAG#v}" --latest \
+            gh release create "$TAG" dist/* --repo "$REPO" --title "덴트보드 ${TAG#v}" --latest \
               --notes "덴트보드 ${TAG#v} 설치 파일입니다. 덴트웹 서버 PC에는 Dentboard-Server-Setup.exe, 병원의 다른 PC에는 Dentboard-Viewer-Setup.exe 를 설치합니다."
           fi
