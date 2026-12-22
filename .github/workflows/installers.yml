@@ -7,7 +7,11 @@
 #            notes 는 병원 화면의 변경 내용으로 나온다. 이 저장소가 공개이므로 누구나 볼 수 있다: 병원 이름이나 내부 사정을 적지 않는다.
 #            (또는 Actions 화면의 [Run workflow]에 태그를 넣는다.) 저장소에 쓸 수 있는 사람만 돌릴 수 있다.
 # 올리는 곳  이 저장소의 릴리스. 태그는 프로그램의 버전(vX.Y.Z)과 같다.
-#            다운로드 페이지가 .../releases/latest/download/<파일 이름> 을 쓰므로 파일 이름에 버전을 넣지 않는다.
+# 파일 이름  GitHub 이 한글을 바꿔 버리므로 영어로 쓴다. 설치 파일은 이름 두 가지로 올린다(내용은 같다).
+#            고정 이름      Dentboard-Server-Setup.exe, Dentboard-Viewer-Setup.exe. 늘 최신을 주는 주소(.../releases/latest/download/<파일 이름>)가 쓴다:
+#                           병원 서버의 연결용 자동 업데이트(app/update.py 의 VIEWER. 이미 설치된 서버도 이 이름으로 받는다)와 예전 다운로드 주소. 없애지 않는다.
+#            버전이 든 이름  Dentboard-Server-Setup-0.8.9.exe 처럼 종류와 버전이 보이고 다른 버전과 겹치지 않는다. 사이트의 [받기]가 이 파일을 준다.
+#                           형식은 publish 의 "받는 사람이 볼 이름 붙이기" 한 곳에서 정한다. 사이트는 형식을 모르고, 함께 올리는 받을 파일 목록(Dentboard-Downloads.json)에 적힌 이름을 쓴다(website/lib/latest.ts).
 # 소스      시크릿 SOURCE_DEPLOY_KEY: 프로그램 저장소 하나만 읽을 수 있는 배포 키(쓰기 권한 없음). 소스를 받는 단계에만 주고 실행기에 남기지 않는다.
 #            설치 파일의 app 은 파이썬 소스(.py) 대신 컴파일한 .pyc 만 담는다. 이 실행의 기록은 누구나 볼 수 있으므로 소스의 내용을 찍지 않는다
 #            (파일 이름은 찍힌다. 설치 파일을 풀면 보이는 것과 같다).
@@ -15,7 +19,6 @@
 #            안내에는 연결용 설치 파일의 크기와 SHA-256(viewer)도 넣는다. 서버가 그 파일을 받아 두고, 연결용이 서버에서 받아 이 서명으로 확인한 뒤 설치한다(app/viewer_update.py).
 #            비밀키는 이 단계에만 준다(남의 도구를 내려받아 실행하는 빌드 작업에는 주지 않는다).
 # 올리기    publish 작업만 이 저장소에 쓸 수 있다(이 실행에 주어지는 토큰). 빌드 작업은 읽기만 한다.
-# 파일 이름  GitHub 이 한글을 바꿔 버리므로 영어로 쓴다: Dentboard-Server-Setup.exe, Dentboard-Viewer-Setup.exe
 # 액션은 커밋 SHA 로 고정한다(태그는 옮겨질 수 있다). 설치 파일(.exe)은 서명하지 않는다(코드 서명 인증서가 없다).
 name: 설치 파일 만들기
 
@@ -119,15 +122,26 @@ jobs:
           unzip -p "$zip" dentboard/app/signed.pyc | grep -qaF "$public" || { rm key.der; echo "::error::UPDATE_SIGNING_KEY 가 app/signed.py 의 공개키와 짝이 아닙니다."; exit 1; }
           openssl pkeyutl -sign -rawin -keyform DER -inkey key.der -in body.json -out sig.bin; rm key.der
           jq -nc --rawfile body body.json --arg sig "$(base64 -w0 sig.bin)" '$ARGS.named' > dist/Dentboard-Update.json
+      - name: 받는 사람이 볼 이름 붙이기
+        run: |
+          # 사이트의 [받기]가 주는 사본이다. 이름만 보고 종류와 버전을 알 수 있고 다른 버전과 겹치지 않는다. 형식은 아래의 named 한 줄에서만 정한다:
+          # 사이트는 받을 파일 목록에 적힌 이름을 그대로 쓴다(website/lib/latest.ts. 이름은 영어 글자, 숫자, 점, 줄표, 밑줄로 쓰고 .exe 로 끝낸다. 아니면 사이트가 고정 이름을 준다)
+          named() { echo "Dentboard-$1-Setup-${TAG#v}.exe"; }
+          for kind in Server Viewer; do cp "dist/Dentboard-$kind-Setup.exe" "dist/$(named "$kind")"; done
+          jq -nc --arg version "${TAG#v}" --arg server "$(named Server)" --arg viewer "$(named Viewer)" '$ARGS.named' > dist/Dentboard-Downloads.json
       - name: 릴리스에 올리기
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          # 새 릴리스는 파일과 함께 한 번에 만든다(gh 는 파일을 다 올린 뒤에 공개한다): latest/download 주소가 비는 때가 없다
+          list=Dentboard-Downloads.json
+          notes="덴트보드 ${TAG#v} 설치 파일입니다. 덴트웹 서버 PC에는 $(jq -r .server "dist/$list"), 병원의 다른 PC에는 $(jq -r .viewer "dist/$list") 를 설치합니다. 버전이 없는 이름의 설치 파일은 내용이 같고, 프로그램의 자동 업데이트가 받습니다."
+          # 새 릴리스는 파일과 함께 한 번에 만든다(gh 는 파일을 다 올린 뒤에 공개한다): 받는 주소가 비는 때가 없다
           if gh release view "$TAG" --repo "$REPO" > /dev/null 2>&1; then
+            # 이미 있는 릴리스에 다시 올릴 때는 받을 파일 목록을 맨 나중에 올린다: 사이트는 목록을 읽으면 바로 그 이름의 파일을 가리킨다
+            mv "dist/$list" .
             gh release upload "$TAG" dist/* --repo "$REPO" --clobber
+            gh release upload "$TAG" "$list" --repo "$REPO" --clobber
           else
-            gh release create "$TAG" dist/* --repo "$REPO" --title "덴트보드 ${TAG#v}" --latest \
-              --notes "덴트보드 ${TAG#v} 설치 파일입니다. 덴트웹 서버 PC에는 Dentboard-Server-Setup.exe, 병원의 다른 PC에는 Dentboard-Viewer-Setup.exe 를 설치합니다."
+            gh release create "$TAG" dist/* --repo "$REPO" --title "덴트보드 ${TAG#v}" --latest --notes "$notes"
           fi
